@@ -41,6 +41,11 @@ class ScheduleReportMicrosoftTeams
      */
     private $requiredFields;
 
+    /**
+     * @var string
+     */
+    private $clientSecretExpiryDate;
+
     public function __construct(
         string $subject,
         string $fileName,
@@ -48,13 +53,15 @@ class ScheduleReportMicrosoftTeams
         #[\SensitiveParameter]
         string $webhookUrl,
         #[\SensitiveParameter]
-        array $requiredFields
+        array $requiredFields,
+        string $clientSecretExpiryDate = ''
     ) {
         $this->subject = $subject;
         $this->fileName = $fileName;
         $this->fileContents = $fileContents;
         $this->webhookUrl = $webhookUrl;
         $this->requiredFields = $requiredFields;
+        $this->clientSecretExpiryDate = $clientSecretExpiryDate;
     }
 
     public function send(): bool
@@ -66,8 +73,7 @@ class ScheduleReportMicrosoftTeams
     private function getTokenExpiryNoteIfNearExpiring(): string
     {
         $note = '';
-        $systemSettings = StaticContainer::get(SystemSettings::class);
-        $expiryDate = $systemSettings->clientSecretExpiryDate->getValue();
+        $expiryDate = $this->clientSecretExpiryDate;
         if (!$expiryDate) {
             return $note;
         }

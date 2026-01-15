@@ -9,6 +9,7 @@
 
 namespace Piwik\Plugins\MicrosoftTeams;
 
+use Piwik\Common;
 use Piwik\Container\StaticContainer;
 use Piwik\Log\LoggerInterface;
 use Piwik\Option;
@@ -101,11 +102,13 @@ class MicrosoftTeams extends \Piwik\Plugin
      *
      * @param $parameters
      * @param $reportType
+     * @param $idReport
+     * @param $idSite
      * @return void
      * @throws \Piwik\Exception\DI\DependencyException
      * @throws \Piwik\Exception\DI\NotFoundException
      */
-    public function validateReportParameters(&$parameters, $reportType)
+    public function validateReportParameters(&$parameters, $reportType, $idReport = null, $idSite = null)
     {
         if (!self::isMSTeamsEvent($reportType)) {
             return;
@@ -129,8 +132,13 @@ class MicrosoftTeams extends \Piwik\Plugin
             $parameters[ScheduledReports::EVOLUTION_GRAPH_PARAMETER] = self::valueIsTrue($parameters[ScheduledReports::EVOLUTION_GRAPH_PARAMETER]);
         }
 
-        $settings = StaticContainer::get(SystemSettings::class);
-        if (!$settings->isRequiredFieldsSet()) {
+        // Get idSite from parameter or request
+        if ($idSite === null) {
+            $idSite = Common::getRequestVar('idSite', 0, 'int');
+        }
+
+        // Check for credentials (site-specific first, then global fallback)
+        if (!$this->hasCredentialsForSite((int) $idSite)) {
             throw new \Exception(Piwik::translate('MicrosoftTeams_RequiredFieldsNotSet'));
         } elseif (empty($parameters[self::MS_TEAMS_INCOMING_WEBHOOK_URL_PARAMETER])) {
             throw new \Exception(Piwik::translate('MicrosoftTeams_IncomingWebhookRequiredErrorMessage'));
@@ -286,8 +294,9 @@ class MicrosoftTeams extends \Piwik\Plugin
         $view->reportType = self::MS_TEAMS_TYPE;
         $view->context = $context;
 
-        $settings = StaticContainer::get(SystemSettings::class);
-        $view->isRequiredFieldsSet = !empty($settings->isRequiredFieldsSet());
+        // Check for credentials (site-specific first, then global fallback)
+        $idSite = Common::getRequestVar('idSite', 0, 'int');
+        $view->isRequiredFieldsSet = $this->hasCredentialsForSite($idSite);
         $view->defaultDisplayFormat = ScheduledReports::DEFAULT_DISPLAY_FORMAT;
         $view->defaultFormat = ReportRenderer::PDF_FORMAT;
         $view->defaultEvolutionGraph = ScheduledReports::EVOLUTION_GRAPH_PARAMETER_DEFAULT_VALUE;
@@ -335,9 +344,12 @@ class MicrosoftTeams extends \Piwik\Plugin
             return;
         }
 
-        $settings = StaticContainer::get(SystemSettings::class);
+        $idSite = (int) $report['idsite'];
+        $settingsResult = $this->getSettingsForSite($idSite);
+        $settings = $settingsResult['settings'];
+
         if (!$settings->isRequiredFieldsSet()) {
-            $logger->error('Microsoft Teams required fields not set.');
+            $logger->error('Microsoft Teams required fields not set for site ' . $idSite . '.');
             return;
         }
 
@@ -345,7 +357,16 @@ class MicrosoftTeams extends \Piwik\Plugin
         $subject = Piwik::translate('MicrosoftTeams_PleaseFindYourReport', [$periods[$report['period']], $reportSubject]);
         $webhookUrl = $report['parameters'][self::MS_TEAMS_INCOMING_WEBHOOK_URL_PARAMETER];
         $requiredFields = $settings->getRequiredFieldsWithValue();
-        $scheduleReportMsTeams = new ScheduleReportMicrosoftTeams($subject, $filename, $contents, $webhookUrl, $requiredFields);
+
+        // Get expiry date based on which settings we're using
+        $expiryDate = '';
+        if ($settings instanceof MeasurableSettings) {
+            $expiryDate = $settings->getClientSecretExpiryDate();
+        } else {
+            $expiryDate = $settings->clientSecretExpiryDate->getValue();
+        }
+
+        $scheduleReportMsTeams = new ScheduleReportMicrosoftTeams($subject, $filename, $contents, $webhookUrl, $requiredFields, $expiryDate);
         if ($scheduleReportMsTeams->send() && !$force) {
             $this->markReportAsSent($report, $period);
         }
@@ -471,6 +492,38 @@ class MicrosoftTeams extends \Piwik\Plugin
     private static function isMSTeamsEvent($reportType): bool
     {
         return in_array($reportType, array_keys(self::$managedReportTypes));
+    }
+
+    /**
+     * Get Microsoft Teams credentials for a specific site.
+     * Falls back to global SystemSettings if site-specific settings are not configured.
+     *
+     * @param int $idSite
+     * @return array{settings: SystemSettings|MeasurableSettings, isGlobal: bool}
+     */
+    private function getSettingsForSite(int $idSite): array
+    {
+        // First, try site-specific settings
+        $siteSettings = new MeasurableSettings($idSite);
+        if ($siteSettings->isRequiredFieldsSet()) {
+            return ['settings' => $siteSettings, 'isGlobal' => false];
+        }
+
+        // Fall back to global settings
+        $globalSettings = StaticContainer::get(SystemSettings::class);
+        return ['settings' => $globalSettings, 'isGlobal' => true];
+    }
+
+    /**
+     * Check if credentials are configured for a site (either site-specific or global).
+     *
+     * @param int $idSite
+     * @return bool
+     */
+    private function hasCredentialsForSite(int $idSite): bool
+    {
+        $result = $this->getSettingsForSite($idSite);
+        return $result['settings']->isRequiredFieldsSet();
     }
 
     private function reportAlreadySent($report, Period $period)

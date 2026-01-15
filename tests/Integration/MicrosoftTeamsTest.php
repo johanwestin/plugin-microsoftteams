@@ -13,6 +13,7 @@ use Piwik\Container\StaticContainer;
 use Piwik\Piwik;
 use Piwik\Plugins\ScheduledReports\API;
 use Piwik\Plugins\ScheduledReports\ScheduledReports;
+use Piwik\Plugins\MicrosoftTeams\MeasurableSettings;
 use Piwik\Plugins\MicrosoftTeams\MicrosoftTeams;
 use Piwik\Plugins\MicrosoftTeams\SystemSettings;
 use Piwik\Tests\Framework\Fixture;
@@ -160,6 +161,41 @@ class ScheduledReportsTest extends IntegrationTestCase
         $parameters = [ScheduledReports::DISPLAY_FORMAT_PARAMETER => ScheduledReports::DISPLAY_FORMAT_GRAPHS_ONLY, MicrosoftTeams::MS_TEAMS_INCOMING_WEBHOOK_URL_PARAMETER => 'http://WEBHOK_URL'];
         Piwik::postEvent('ScheduledReports.validateReportParameters', [&$parameters, 'teans']);
         $this->assertNotEmpty($parameters);
+    }
+
+    public function testAddReportWithSiteSpecificSettings()
+    {
+        // Set site-specific settings for site 1 only (no global settings)
+        $siteSettings = new MeasurableSettings(1);
+        $siteSettings->clientID->setValue('siteClientID');
+        $siteSettings->clientSecret->setValue('siteClientSecret');
+        $siteSettings->tenantID->setValue('siteTenantID');
+        $siteSettings->teamID->setValue('siteTeamID');
+        $siteSettings->save();
+
+        // This should succeed using site-specific settings
+        $this->addReport($userLogin = 'userlogin', $idSite = 1);
+        $this->assertHasReport($userLogin, $idSite);
+    }
+
+    public function testAddReportUsesGlobalFallbackWhenNoSiteSettings()
+    {
+        // Set global settings only
+        $this->setRequiredFields();
+
+        // This should succeed using global settings fallback
+        $this->addReport($userLogin = 'userlogin', $idSite = 2);
+        $this->assertHasReport($userLogin, $idSite);
+    }
+
+    public function testAddReportFailsWhenNoSettingsConfigured()
+    {
+        // No global settings, no site-specific settings
+        // Site 3 has no settings configured
+        $this->expectException(\Exception::class);
+        $this->expectExceptionMessage('MicrosoftTeams_RequiredFieldsNotSet');
+
+        $this->addReport('userlogin', 3);
     }
 
     private function assertHasReport($login, $idSite)
